@@ -3637,12 +3637,16 @@ window.openModal=openModal;window.uOrd=uOrd;
       rendirQueruclor(foto);
       return;
     }
+    /* 22/11/2026 (R-13): Queruclor queda guardada como pendiente ANTES de mandar Habituales; el reintento de 20 s la manda cuando
+       Habituales se confirme, aunque eso pase después de esta espera o con la app cerrada y vuelta a abrir. */
+    try { localStorage.setItem("qr_rend_pendiente_v1", JSON.stringify(Object.assign({}, foto, { trasHabituales: true }))); } catch (e) {}
+    window.__habEnVuelo = true;
     /* La rendición de Habituales sale por el camino de siempre (confirmación de la app). */
     const si = $("cfmYes"); if (si) si.click();
     /* Queruclor se rinde recién cuando Habituales quedó confirmada (la app bloquea el turno). */
     const hasta = Date.now() + 90000;
     while (Date.now() < hasta && !(app() && app().lk)) await new Promise(r => setTimeout(r, 400));
-    enviando = false;
+    enviando = false; window.__habEnVuelo = false;
     if (!(app() && app().lk)) { toast("La rendición de Habituales no se confirmó todavía: Queruclor se rinde después, sin duplicar.", 7000); return; }
     /* 18/10: las dos rendiciones del mismo envío quedan vinculadas por id (y por recorrido). */
     if (window.RepartoML && foto.pedidos.length) { try { const ml = RepartoML.guardarRendicion(foto); foto.ml_ref = ml && ml.id; } catch (e) { console.warn("[ml]", e); } }
@@ -3701,7 +3705,11 @@ window.openModal=openModal;window.uOrd=uOrd;
       if (window.toast) toast("📴 Queruclor no se rindió (sin conexión): se reintenta solo, sin duplicar.", 7000);
     } finally { rindiendoQr = false; }
   }
-  setInterval(() => { const p = localStorage.getItem("qr_rend_pendiente_v1"); if (p && navigator.onLine) { try { rendirQueruclor(JSON.parse(p)); } catch (e) {} } }, 20000);
+  setInterval(() => { const p = localStorage.getItem("qr_rend_pendiente_v1"); if (p && navigator.onLine) { try {
+    const f = JSON.parse(p);
+    /* 22/11/2026 (R-13): si espera a Habituales, no sale mientras Habituales siga en vuelo o en cola sin confirmar. */
+    if (f.trasHabituales && !(app() && app().lk) && (window.__habEnVuelo || localStorage.getItem("rendicion_pending"))) return;
+    rendirQueruclor(f); } catch (e) {} } }, 20000);
 
   /* El botón «Rendición» ya no depende de que todos estén «entregados»: se
      habilita y, si falta algo, explica qué. */
