@@ -1883,7 +1883,7 @@ $('cfmYes').addEventListener('click',async()=>{
       completeRendBg(waUrl);
       pintarRendEstado(false,{enviada:true,procesada:false});
       vigilarRecepcion(repEnv,turnoEnv,tsEnvio,()=>pdfListo);
-      generarYSubirPDF(snapshot,S.turno,S.rep).then(()=>{pdfListo=true;pintarRendEstado(true,{enviada:true,procesada:false});}).catch(e=>console.warn('PDF bg error:',e));
+      pdfListo=true; /* 23/11/2026: el PDF único (Habituales + Queruclor) lo arma el Apps Script; el teléfono ya no sube el suyo. */
     }else{
       hideRendBg();
       const msg=(r&&r.message)||'desconocido';
@@ -1948,7 +1948,7 @@ async function consultarRecepcion(rep,turno,desde){
 }
 function pintarRendEstado(pdf,e){
   const el=$('rendEstado');if(!el)return;
-  el.innerHTML='📄 Resumen en PDF: '+(pdf?'generado ✔':'generándose…')+'<br>📤 Enviada al servidor: '+(e&&e.enviada?'✔':(e&&e.error?'no se pudo comprobar':'…'))
+  el.innerHTML='📄 PDF de la rendición (Habituales + Queruclor): lo arma la oficina'+'<br>📤 Enviada al servidor: '+(e&&e.enviada?'✔':(e&&e.error?'no se pudo comprobar':'…'))
     +'<br>🏦 Caja: '+(e&&e.procesada?'<b>recibida y procesada ✔</b>':(e&&e.enviada?'⏳ esperando que la reciba (te sigo avisando)':'…'));
 }
 function vigilarRecepcion(rep,turno,desde,pdfOk){
@@ -3678,6 +3678,8 @@ window.openModal=openModal;window.uOrd=uOrd;
       setTimeout(() => { try { $("turnoScreen").classList.add("show"); $("cpTab").classList.add("show"); if (typeof checkTS === "function") checkTS(); } catch (e) {} }, 1200);
       return;
     }
+    /* 23/11/2026: turno solo de Queruclor → se pide el PDF único al Apps Script (sin esperar; sin señal no traba nada). */
+    try { if (typeof gp === "function") gp({ action: "pdfRendicionCompleta", repartidor: s.rep, turno: s.turno, recorrido: foto.recorrido || recorridoIdActual() }, 20000).catch(() => {}); } catch (e) {}
     try {
       showRendBg(); completeRendBg(null);
       const wa = $("rendWaBtn"); if (wa) wa.style.display = "none";

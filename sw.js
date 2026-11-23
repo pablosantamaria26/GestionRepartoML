@@ -1,4 +1,4 @@
-const CACHE_NAME = 'reparto-ml-v36';
+const CACHE_NAME = 'reparto-ml-v37';
 const STATIC_ASSETS = [
   './',
   './index.html',
