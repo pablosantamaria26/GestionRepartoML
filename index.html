@@ -278,7 +278,7 @@
   function marcar(estado) { if (caido !== estado) { caido = estado; pintarAviso(); } }
   function ping() {
     /* En producción: oculta no consulta, y si la pantalla ya pregunta por cambios, eso mismo dice si hay conexión. */
-    if (PROD && (oculta() || (oyentesCambios && oyentesCambios.length))) return;
+    if (PROD && (oculta() || (oyentesCambios && oyentesCambios.length) || navigator.onLine === false || (window.qrPausarLatido && window.qrPausarLatido()))) return;   /* 22/11/2026 (consumo · O-6/O-13) */
     _fetch(ORIGEN + "/local/salud", { cache: "no-store" }).then(function (r) {
       marcar(!r.ok);
       return r.ok ? r.json().then(function (j) {
@@ -1111,6 +1111,8 @@ const WURL='https://gestiondereparto.santamariapablodaniel.workers.dev/';
 firebase.initializeApp(FB);(RepCred.activa()?Promise.resolve():firebase.auth().signInAnonymously()).catch(e=>console.warn('Auth:',e));
 const db=RepCred.envolverDb(firebase.database());
 const S={rep:'',turno:'',peds:[],mi:-1,sav:false,lk:false,fp1:'',fp2:'',a1:0,a2:0};
+/* 22/11/2026 (consumo · O-6): con el turno cerrado el adaptador deja de latir contra el Worker. */
+window.qrPausarLatido = () => { try { return !!S.lk; } catch (e) { return false; } };
 const $=id=>document.getElementById(id);
 /* 15/11/2026: el día operativo se saca de la hora de Argentina (UTC-3, sin horario de verano), nunca de la fecha UTC ni de la zona del teléfono.
    La versión anterior daba el día SIGUIENTE entre las 21:00 y las 24:00 en un teléfono configurado en Argentina. */
@@ -2446,20 +2448,26 @@ window.openModal=openModal;window.uOrd=uOrd;
 
   /* 17/11/2026: las entregas se traen EN SEGUNDO PLANO y se recuerdan (cada 30 s como máximo, solo con la pantalla a la
      vista). Antes se releía la tabla entera cada 2,5 s con el teléfono congelado. La pantalla dibuja con lo que tiene. */
-  let cacheEnt = null, cacheEn = 0, trayendo = null;
+  let cacheEnt = null, cacheEn = 0, trayendo = null, proximoIntento = 0, fallosSeguidos = 0;
+  /* 22/11/2026 (consumo · O-13): tras un fallo se espera 5 → 10 → 20 → 30 s antes de volver a pedir; sin señal no se pide.
+     Al volver la señal la espera se anula (la relectura sale enseguida). Antes: un intento por redibujo (≈ 0,5–0,8 por segundo sin red). */
+  window.addEventListener("online", () => { proximoIntento = 0; fallosSeguidos = 0; });
   function traerEntregas() {
     if (trayendo || !window.QRSrv || !QRSrv.getAsync) return trayendo;
+    if (navigator.onLine === false || Date.now() < proximoIntento) return null;
     trayendo = QRSrv.getAsync("qr_entregas", "rendicion=is.null&order=seq.asc")   /* solo lo que el recorrido usa (sin rendir), no todo el historial */.then(l => {
-      cacheEnt = Array.isArray(l) ? l : (cacheEnt || []); cacheEn = Date.now(); trayendo = null;
+      cacheEnt = Array.isArray(l) ? l : (cacheEnt || []); cacheEn = Date.now(); trayendo = null; fallosSeguidos = 0; proximoIntento = 0;
       try { pintarTarjetas(); asignarRecorrido(); } catch (e) {}
       if (window.qrUnificadoRefrescar) try { qrUnificadoRefrescar(); } catch (e) {}
       return cacheEnt;
-    }, () => { trayendo = null; return cacheEnt; });
+    }, () => { trayendo = null; fallosSeguidos++; proximoIntento = Date.now() + Math.min(30000, 5000 * Math.pow(2, fallosSeguidos - 1)); return cacheEnt; });
     return trayendo;
   }
+  /* 22/11/2026 (consumo · O-6): con el turno cerrado (rendición enviada, S.lk) no se relee nada. */
+  const turnoCerrado = () => { try { const s = app(); return !!(s && s.lk); } catch (e) { return false; } };
   const todas = () => {
     if (!window.Reparto) return [];
-    if (!cacheEnt || (Date.now() - cacheEn > 30000 && !document.hidden)) traerEntregas();
+    if (!cacheEnt || (Date.now() - cacheEn > 30000 && !document.hidden && !turnoCerrado())) traerEntregas();
     return cacheEnt || [];
   };
   const invalidar = () => { cacheEn = 0; traerEntregas(); };
@@ -2471,12 +2479,12 @@ window.openModal=openModal;window.uOrd=uOrd;
     if (ent.estado !== "pendiente" && ent.cobrado != null) return dinero(ent.cobrado);
     /* Plan Free: se pide UNA vez por remito y solo se repite si cambia la entrega (estado, total o saldo anterior). */
     const c = aCobrarCache[ent.remito], k = ent.estado + "|" + (ent.total || 0) + "|" + (ent.saldo_anterior || 0);
-    if ((!c || c.k !== k) && !(c && c.pidiendo) && window.QRSrv && QRSrv.rpcAsync) {
-      aCobrarCache[ent.remito] = Object.assign(c || { v: null, t: 0 }, { pidiendo: true, k });
+    if ((!c || c.k !== k) && !(c && c.pidiendo) && !(c && c.proximo > Date.now()) && navigator.onLine !== false && window.QRSrv && QRSrv.rpcAsync) {   /* 22/11/2026 (consumo · O-13) */
+      aCobrarCache[ent.remito] = Object.assign(c || { v: null, t: 0 }, { pidiendo: true, k, proximo: 0 });
       QRSrv.rpcAsync("qr_a_cobrar_entrega", { p_remito: ent.remito }).then(r => {
         aCobrarCache[ent.remito] = { v: r && r.a_cobrar != null ? dinero(r.a_cobrar) : null, t: Date.now(), k };
         try { pintarTarjetas(); } catch (e) {}
-      }, () => { aCobrarCache[ent.remito].pidiendo = false; });
+      }, () => { aCobrarCache[ent.remito] = Object.assign(aCobrarCache[ent.remito] || {}, { pidiendo: false, proximo: Date.now() + 15000 }); });
     }
     return c && c.v != null ? c.v : dinero((Number(ent.total) || 0) + (Number(ent.saldo_anterior) || 0));
   }
@@ -2742,13 +2750,13 @@ window.openModal=openModal;window.uOrd=uOrd;
     if (!ent || ent.estado !== "entregado" || ent.rendicion || !(Number(ent.cobrado) > 0)) return 0;
     const k = String(ent.remito), cob = Number(ent.cobrado), c = faltaCache[k];
     if (c && c.cob === cob && c.v != null) return c.v;
-    if (!c || c.pid !== cob) {
-      faltaCache[k] = Object.assign({}, c || {}, { pid: cob });
+    if ((!c || c.pid !== cob) && !(c && c.proximo > Date.now()) && navigator.onLine !== false) {   /* 22/11/2026 (consumo · O-13) */
+      faltaCache[k] = Object.assign({}, c || {}, { pid: cob, proximo: 0 });
       QRSrv.rpcAsync("qr_a_cobrar_entrega", { p_remito: k }).then(r => {
         const a = r && r.a_cobrar != null ? dinero(r.a_cobrar) : null;
         faltaCache[k] = { cob, pid: cob, v: a == null ? 0 : Math.max(0, dinero(a - cob)) };
         try { refrescar(); } catch (e) {}
-      }, () => { faltaCache[k] = Object.assign({}, faltaCache[k] || {}, { pid: null }); });
+      }, () => { faltaCache[k] = Object.assign({}, faltaCache[k] || {}, { pid: null, proximo: Date.now() + 15000 }); });
     }
     return c && c.cob === cob && c.v != null ? c.v : 0;
   }
@@ -3706,7 +3714,8 @@ window.openModal=openModal;window.uOrd=uOrd;
       const ya = rendidoGuardado() || (navigator.onLine ? await rendicionDelRecorrido(rec) : null);
       if (ya) await cerrarTurnoQueruclor(ya, { recorrido: rec }, true);
     }
-    setTimeout(vigilarTurnoRendido, 4000); setInterval(vigilarTurnoRendido, 20000);
+    /* 22/11/2026 (consumo · O-1): engancharRend() corre cada 2,5 s; estos temporizadores se registran UNA sola vez (antes: uno nuevo por llamada). */
+    if (!engancharRend.__vigila) { engancharRend.__vigila = true; setTimeout(vigilarTurnoRendido, 4000); setInterval(vigilarTurnoRendido, 20000); }
     const bt = $("bSn");
     if (bt && !bt.dataset.un) {
       bt.dataset.un = "1";
