@@ -1387,8 +1387,8 @@ async function startApp(){
   // 2.5) Supabase — carga instantánea si el admin ya cargó el reparto hoy
   if(!ok&&!RepCred.activa()){try{
     const _sb=await fetch('https://gjeyvbidomxzofcdycya.supabase.co/rest/v1/reparto_en_curso?fecha=eq.'+fAR()+'&turno=eq.'+encodeURIComponent(S.turno)+'&select=pedidos',
-      {headers:{'apikey':'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdqZXl2Ymlkb214em9mY2R5Y3lhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMyMjc5MzAsImV4cCI6MjA4ODgwMzkzMH0.B1mg_CNsl7Gx-MdTsXSqkUDPJwvpNiek7-lf_LeaeL4',
-               'Authorization':'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdqZXl2Ymlkb214em9mY2R5Y3lhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMyMjc5MzAsImV4cCI6MjA4ODgwMzkzMH0.B1mg_CNsl7Gx-MdTsXSqkUDPJwvpNiek7-lf_LeaeL4'}});
+      {headers:{'apikey':'sb_publishable_CjdA8GwtCljm_PzT8pqk3g_QIhTmUHT',
+               'Authorization':'Bearer sb_publishable_CjdA8GwtCljm_PzT8pqk3g_QIhTmUHT'}});
     if(_sb.ok){const _d=await _sb.json();
       if(_d.length&&Array.isArray(_d[0].pedidos)&&_d[0].pedidos.length>0){
         S.peds=_d[0].pedidos.map(p=>{const q=Object.assign({},p);if(q.importeHab!=null&&Number(q.queruclor)>0)q.importeTotal=Number(q.importeHab);return q;});await pushA();cL();render();hLoad();ok=true;toast('⚡ Cargado');
@@ -2033,7 +2033,7 @@ $('waBtn').addEventListener('click',()=>{waSent=true;toast('✅ WhatsApp abierto
 // ═══════════════════ COPILOTO IA ════════════════════════
 const CF_WORKER='https://gestiondereparto.santamariapablodaniel.workers.dev';
 const SB_URL='https://gjeyvbidomxzofcdycya.supabase.co';
-const SB_ANON='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdqZXl2Ymlkb214em9mY2R5Y3lhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMyMjc5MzAsImV4cCI6MjA4ODgwMzkzMH0.B1mg_CNsl7Gx-MdTsXSqkUDPJwvpNiek7-lf_LeaeL4';
+const SB_ANON='sb_publishable_CjdA8GwtCljm_PzT8pqk3g_QIhTmUHT';
 
 async function pedirConsejoIA(pedidos,turno,rep,fecha){
   const LS_KEY=`cp_last_${rep}`;
