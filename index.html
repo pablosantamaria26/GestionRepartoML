@@ -2548,6 +2548,7 @@ window.openModal=openModal;window.uOrd=uOrd;
     if (op.tipo === "visita") return QRSrv.rpc("qr_visita_registrar", { o: op.payload });
     if (op.tipo === "dev") return QRSrv.rpc("qr_dev_operar", { o: op.payload });
     if (op.tipo === "agregar_pago") return QRSrv.rpc("qr_agregar_pago", { o: op.payload });
+    if (op.tipo === "desc") return QRSrv.rpc("qr_descuento_declarar", { o: op.payload });
     if (op.tipo === "foto") throw new Error("la foto se sube en segundo plano");
     throw new Error("operación desconocida");
   }
@@ -2559,6 +2560,8 @@ window.openModal=openModal;window.uOrd=uOrd;
     if (op.tipo === "visita") return QRSrv.rpcAsync("qr_visita_registrar", { o: op.payload });
     if (op.tipo === "dev") return QRSrv.rpcAsync("qr_dev_operar", { o: op.payload });
     if (op.tipo === "agregar_pago") return QRSrv.rpcAsync("qr_agregar_pago", { o: op.payload });
+    /* 17/12/2026 · descuento de un artículo (roto, vencido…): la base pone el precio y lo deja para que Caja lo apruebe. */
+    if (op.tipo === "desc") return QRSrv.rpcAsync("qr_descuento_declarar", { o: op.payload });
     if (op.tipo === "foto") {
       /* Sube la foto (el archivo se nombra por su contenido: repetir no duplica) y la asocia al cobro de la transferencia.
          Si el cobro todavía no llegó a la base, vuelve a intentar: no se pierde ni se descarta. */
@@ -2844,7 +2847,7 @@ window.openModal=openModal;window.uOrd=uOrd;
 
     const sufijo = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     const OP = { dev: "rep|dev|" + ent.id + "|" + sufijo, reg: "rep|reg|" + ent.id + "|" + sufijo, vis: "rep|vis|" + ent.id + "|" + sufijo };
-    const st = { paso: 1, resultado: null, motivo: null, obs: "", forma: null, monto: "", ref: "", error: "", ocupado: false, cajas: {}, cant: {}, p2: null, foto: null };
+    const st = { paso: 1, resultado: null, motivo: null, obs: "", forma: null, monto: "", ref: "", error: "", ocupado: false, cajas: {}, cant: {}, p2: null, foto: null, descs: [] };
     let det = null, arts = null, bultos = [], vuelve = 0, vuelveErr = "";
     /* Con el monto ya conocido la hoja abre al instante y lo confirma en segundo plano (si cambió, se actualiza a la vista). */
     { const c = aCobrarCache[ent.remito];
@@ -2858,7 +2861,9 @@ window.openModal=openModal;window.uOrd=uOrd;
     const base = () => dinero(det && det.a_cobrar != null ? det.a_cobrar : aPagarRapido(ent));
     /* Lo que vuelve con el repartidor no se cobra hoy: se valoriza con la
        misma función que usa la base para «a cobrar» (qr_dev_valor). */
-    const aCobrar = () => Math.max(0, dinero(base() - vuelve));
+    /* 17/12/2026 · lo que se descontó en la puerta (se rompió, vencido…) tampoco se cobra hoy: Caja lo aprueba con una nota de ajuste. */
+    const descTotal = () => dinero(st.descs.reduce((a, d) => a + (Number(d.importe) || 0), 0));
+    const aCobrar = () => Math.max(0, dinero(base() - vuelve - descTotal()));
     function recalcVuelve() {
       vuelve = 0; vuelveErr = "";
       if (st.resultado !== "parte" && st.resultado !== "rechazo") return;
@@ -3040,8 +3045,12 @@ window.openModal=openModal;window.uOrd=uOrd;
             (det && det.rechazado ? '<div class="qrsh-tl ojo"><span>Devoluciones anteriores pendientes de nota (no son crédito todavía)</span><b>− ' + pesos(det.rechazado) + '</b></div>' : '') +
             (necesitaDetalle() ? '<div class="qrsh-tl ojo"><span>Vuelve con vos hoy (no se cobra)</span><b id="qrVuelveV">− ' + pesos(vuelve) + '</b></div>' +
               (vuelveErr ? '<div class="qrsh-tl ojo"><span>' + esc(vuelveErr) + '</span></div>' : '') : '') +
+            st.descs.map((d, i) => '<div class="qrsh-tl ojo"><span>Descontado: ' + esc(d.cantidad + " " + d.articulo + " · " + d.motivoTxt) +
+              ' <button type="button" class="qrsh-link" onclick="qrDescQuitar(' + i + ')">Sacar</button></span><b>− ' + pesos(d.importe) + '</b></div>').join('') +
             '<div class="qrsh-tl fuerte"><span>A cobrar hoy</span><b id="qrACobrar">' + pesos(total) + '</b></div>' +
             (necesitaDetalle() && v.n ? '<div class="qrsh-tl chico"><span>La cuenta del cliente no baja hasta que Caja emita la nota (con la mercadería recibida).</span></div>' : '') + '</div>' +
+          (st.resultado !== "rechazo" && window.Descuento ? '<button type="button" class="qrsh-alt ds-abrir" onclick="qrDescAbrir()">− Descontar un artículo (se rompió, vencido…)</button>' : '') +
+          (st.descs.length ? '<div class="qrsh-nota">El descuento lo aprueba Caja con una nota de crédito del remito. Cobrá lo que dice «A cobrar hoy».</div>' : '') +
           '<div class="qrsh-lbl">¿Cómo pagó?</div>' +
           '<div class="qrsh-formas">' + ["Efectivo", "Transferencia", "Cheque", "No pagó"].map(f => '<button type="button" class="qrsh-f' + (st.forma === f ? " sel" : "") + '" aria-pressed="' + (st.forma === f) + '" onclick="qrCobroForma(\'' + f + '\')">' + f + '</button>').join("") + '</div>' +
           (st.forma && st.forma !== "No pagó" ? '<div class="qrsh-montos"><button type="button" class="qrsh-mt" onclick="qrCobroTodo()">Pagó todo</button>' +
@@ -3103,6 +3112,12 @@ window.openModal=openModal;window.uOrd=uOrd;
     window.qrCobroForma = f => { st.forma = f; if (f === "No pagó") { st.monto = ""; st.p2 = null; } if (st.p2 && st.p2.forma === f) st.p2 = null; if (!hayTransf()) st.foto = null; pintar(); const m = sh.querySelector("#qrMonto"); if (m) m.focus(); };
     window.qrCobroTodo = () => { st.todo = true; st.monto = String(Math.max(0, dinero(aCobrar() - (st.p2 ? dinero(st.p2.monto) : 0)))); pintar(); };
     window.qrAgregar2 = () => { st.p2 = { forma: st.forma === "Efectivo" ? "Transferencia" : "Efectivo", monto: String(Math.max(0, dinero(aCobrar() - dinero(st.monto)))), ref: "", auto: true }; st.todo = false; pintar(); };
+    window.qrDescAbrir = () => {
+      if (!window.Descuento) return;
+      Descuento.abrir({ circuito: "queruclor", pedidoId: String(ent.pedido_id || ""), remito: ent.remito, clienteId: ent.cliente_id, clienteNombre: ent.cliente_nombre, ya: st.descs,
+        onListo: d => { st.descs.push(d); if (st.todo) st.monto = String(Math.max(0, dinero(aCobrar() - (st.p2 ? dinero(st.p2.monto) : 0)))); pintar(); } });
+    };
+    window.qrDescQuitar = i => { st.descs.splice(i, 1); if (st.todo) st.monto = String(Math.max(0, dinero(aCobrar() - (st.p2 ? dinero(st.p2.monto) : 0)))); pintar(); };
     window.qrQuitar2 = () => { st.p2 = null; if (!hayTransf()) st.foto = null; pintar(); };
     window.qrForma2 = f => { if (st.p2) st.p2.forma = f; if (!hayTransf()) st.foto = null; pintar(); };
 
@@ -3147,6 +3162,14 @@ window.openModal=openModal;window.uOrd=uOrd;
         const rd = await ejecutarAsync({ id: OP.dev, tipo: "dev", ent: ent.id, cliente: ent.cliente_nombre,
           payload: { op: OP.dev, tipo: "alta", pedido_id: String(ent.pedido_id), items, quien: quienRep(), origen: "reparto" } });
         if (rd && rd.ok === false) { st.ocupado = false; st.error = rd.motivo || "No se pudo registrar lo que vuelve."; return pintar(); }
+      }
+      /* 1b · los artículos descontados (17/12/2026), antes del registro: así la base ya no los cuenta como faltante.
+         Si la base rechaza uno, se dice y no se sigue (no queda un cobro menor sin su descuento). */
+      if (st.resultado !== "rechazo") for (const d of st.descs) {
+        const s0 = app() || {};
+        const rq = await ejecutarAsync({ id: d.op, tipo: "desc", ent: ent.id, cliente: ent.cliente_nombre,
+          payload: Object.assign(Descuento.payload(d), { quien: quienRep(), turno: s0.turno || "" }) });
+        if (rq && rq.ok === false) { st.ocupado = false; st.error = "Descuento de " + d.articulo + ": " + (rq.motivo || "la base no lo aceptó") + " Sacalo o corregilo."; return pintar(); }
       }
       /* 2 · el resultado y el cobro declarado. */
       const pagos = [];
@@ -3337,7 +3360,7 @@ window.openModal=openModal;window.uOrd=uOrd;
   setInterval(enganchar, 2500);
 
   window.QRReparto = { todas, entregaDe, abrirCobro, refrescar, estadoDoc, delRecorrido, recorridoId, leerCola, sincronizar,
-    errorSync: () => errorSync, pedidoDe, etiquetaDe, invalidar };
+    errorSync: () => errorSync, pedidoDe, etiquetaDe, invalidar, ejecutarOp: (op, espera) => ejecutarAsync(op, espera) };
 
 })();
 
@@ -3963,5 +3986,261 @@ window.openModal=openModal;window.uOrd=uOrd;
   window.qrRevisarActualizacion = revisar;
 })();
 
+</script>
+<style>
+/* 17/12/2026 · Descontar un artículo en la entrega (se rompió, vencido, faltó). */
+.ds-bg{ position:fixed; inset:0; z-index:100020; background:rgba(20,23,32,.55); display:flex; align-items:flex-end; justify-content:center }
+.ds-sh{ width:100%; max-width:520px; max-height:92vh; overflow:auto; background:var(--sf,#fff); color:var(--tx,#111827); border-radius:18px 18px 0 0;
+  padding:14px 14px calc(14px + env(safe-area-inset-bottom)); box-sizing:border-box; display:flex; flex-direction:column; gap:10px }
+@media (min-width:700px){ .ds-bg{ align-items:center } .ds-sh{ border-radius:18px } }
+.ds-h{ display:flex; justify-content:space-between; align-items:flex-start; gap:10px }
+.ds-h b{ font-size:17px } .ds-h small{ display:block; color:var(--t2,#6b7280); font-size:13px; margin-top:2px; overflow-wrap:anywhere }
+.ds-x{ min-width:44px; min-height:44px; border:0; background:none; font-size:20px; cursor:pointer; color:inherit }
+.ds-inp{ width:100%; box-sizing:border-box; min-height:50px; font-size:17px; padding:10px 12px; border:2px solid var(--bd,#dce0e8); border-radius:12px; background:var(--sf,#fff); color:inherit }
+.ds-inp:focus{ outline:3px solid #2563eb; outline-offset:1px }
+.ds-list{ display:flex; flex-direction:column; gap:6px }
+.ds-it{ display:flex; justify-content:space-between; align-items:center; gap:10px; text-align:left; min-height:52px; padding:8px 12px; border:2px solid var(--bd,#dce0e8);
+  border-radius:12px; background:var(--sf,#fff); color:inherit; font:inherit; cursor:pointer }
+.ds-it span{ min-width:0; overflow-wrap:anywhere; font-weight:700; font-size:15px } .ds-it small{ display:block; font-weight:500; color:var(--t2,#6b7280); font-size:12.5px }
+.ds-it em{ font-style:normal; font-weight:800; white-space:nowrap; font-variant-numeric:tabular-nums }
+.ds-it.sel{ border-color:#2563eb; background:rgba(37,99,235,.08) }
+.ds-it[disabled]{ opacity:.45; cursor:default }
+.ds-lbl{ font-size:13px; font-weight:800; letter-spacing:.02em; color:var(--t2,#6b7280); text-transform:uppercase }
+.ds-cant{ display:flex; align-items:center; gap:10px }
+.ds-cant button{ min-width:54px; min-height:54px; font-size:24px; font-weight:800; border:2px solid var(--bd,#dce0e8); border-radius:12px; background:var(--sf,#fff); color:inherit; cursor:pointer }
+.ds-cant output{ min-width:56px; text-align:center; font-size:24px; font-weight:800; font-variant-numeric:tabular-nums }
+.ds-cant small{ color:var(--t2,#6b7280); font-size:13px }
+.ds-mot{ display:grid; grid-template-columns:1fr 1fr; gap:8px }
+.ds-mot button{ min-height:50px; border:2px solid var(--bd,#dce0e8); border-radius:12px; background:var(--sf,#fff); color:inherit; font:inherit; font-weight:700; cursor:pointer }
+.ds-mot button.sel{ border-color:#2563eb; background:rgba(37,99,235,.1) }
+.ds-err{ background:#fef2f2; color:#991b1b; border:1px solid #fecaca; border-radius:10px; padding:8px 10px; font-size:14px }
+.ds-nota{ color:var(--t2,#6b7280); font-size:13px }
+.ds-ok{ min-height:56px; border:0; border-radius:12px; background:#1d4ed8; color:#fff; font:inherit; font-size:17px; font-weight:800; cursor:pointer }
+.ds-ok[disabled]{ background:#9ca3af; cursor:default }
+.ds-alt{ min-height:48px; border:2px dashed var(--bd,#cbd5e1); border-radius:12px; background:none; color:inherit; font:inherit; font-weight:700; cursor:pointer; text-align:left; padding:8px 12px; overflow-wrap:anywhere }
+#dsML{ display:none; margin:8px 0 2px }
+#dsML.show{ display:block }
+#dsML .ds-row{ display:flex; justify-content:space-between; gap:8px; align-items:center; padding:6px 10px; border-radius:10px; background:rgba(245,158,11,.12); margin-top:6px; font-size:14px }
+#dsML .ds-row span{ min-width:0; overflow-wrap:anywhere } #dsML .ds-row b{ white-space:nowrap; font-variant-numeric:tabular-nums }
+#dsML .ds-q{ background:none; border:0; color:#1d4ed8; text-decoration:underline; font:inherit; font-weight:800; cursor:pointer; padding:4px }
+#dsML .ds-abrirML{ width:100%; min-height:48px; border:2px solid var(--bd,#dce0e8); border-radius:12px; background:var(--sf,#fff); color:inherit; font:inherit; font-weight:700; cursor:pointer }
+@media (prefers-reduced-motion:no-preference){ .ds-sh{ animation:dsIn .16s ease-out } @keyframes dsIn{ from{ transform:translateY(24px); opacity:.6 } } }
+</style>
+<script>
+/* ═══════════════════════════════════════════════════════════════════
+   DESCONTAR UN ARTÍCULO EN LA ENTREGA — 17/12/2026
+
+   Caso real: al cliente se le abrió una lavandina y hay que descontarla.
+   Nico escribe dos letras, la app le trae los artículos de ESE pedido,
+   elige la cantidad (1 de entrada) y el motivo. Cobra lo que queda.
+   La base pone el precio (el del remito en Queruclor; el de la lista en
+   Habituales) y lo deja «declarado»: Laura lo aprueba en la Caja
+   (Queruclor → nota de crédito de ajuste del remito) o lo rechaza.
+   Sin conexión: queda en la cola del teléfono y se envía solo.
+   ═══════════════════════════════════════════════════════════════════ */
+(function () {
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const mn = n => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const pesos = n => "$" + mn(n);
+  const dinero = n => Math.round((Number(n) || 0) * 100) / 100;
+  const norm = t => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+  const MOT = [["roto", "Roto / abierto"], ["vencido", "Vencido"], ["falto", "Faltó"], ["otro", "Otro"]];
+  const motTxt = m => (MOT.find(x => x[0] === m) || [m, m])[1];
+  const cache = {};
+
+  function traer(pedidoId) {
+    if (!pedidoId) return Promise.resolve(null);
+    const c = cache[pedidoId]; if (c && Date.now() - c.t < 120000) return Promise.resolve(c.v);
+    if (typeof QRSrv === "undefined" || !QRSrv.rpcAsync) return Promise.reject(new Error("sin servidor"));
+    return QRSrv.rpcAsync("qr_descuento_articulos", { p_pedido: String(pedidoId) }).then(v => { cache[pedidoId] = { v, t: Date.now() }; return v; });
+  }
+
+  /* o = { circuito, pedidoId, remito, clienteId, clienteNombre, ya: [descuentos ya anotados en esta hoja], onListo(d) } */
+  function abrir(o) {
+    const st = { q: "", arts: null, cargando: true, err: "", sel: null, libre: null, cant: 1, motivo: "roto", importe: "", nota: "" };
+    const bg = document.createElement("div"); bg.className = "ds-bg";
+    bg.innerHTML = '<div class="ds-sh" role="dialog" aria-modal="true" aria-label="Descontar un artículo"></div>';
+    document.body.appendChild(bg);
+    const sh = bg.querySelector(".ds-sh");
+    const cerrar = () => bg.remove();
+    bg.addEventListener("click", e => { if (e.target === bg) cerrar(); });
+    const yaDe = a => (o.ya || []).filter(d => (a.ean && d.ean === a.ean) || (!a.ean && norm(d.articulo) === norm(a.articulo))).reduce((x, d) => x + (Number(d.cantidad) || 0), 0);
+    const quedan = a => Math.max(0, Math.floor((Number(a.disponibles) || 0) - yaDe(a)));
+    const conPrecio = () => st.sel && st.sel.precio_unit != null;
+    const importe = () => conPrecio() ? dinero(st.sel.precio_unit * st.cant) : dinero(String(st.importe).replace(",", "."));
+
+    function cargar() {
+      st.cargando = true; st.err = ""; pintar();
+      traer(o.pedidoId).then(v => {
+        st.cargando = false;
+        st.arts = ((v && v.articulos) || []).filter(a => a.circuito === o.circuito);
+        pintar(); const i = sh.querySelector("#dsQ"); if (i) i.focus();
+      }, () => { st.cargando = false; st.arts = null; st.err = "Sin señal: no se pudieron traer los artículos del pedido."; pintar(); });
+    }
+
+    function lista() {
+      if (st.cargando) return '<div class="ds-nota">Buscando los artículos del pedido…</div>';
+      const toks = norm(st.q).split(" ").filter(Boolean);
+      const arts = (st.arts || []).filter(a => toks.every(t => norm(a.articulo).includes(t)));
+      let h = arts.slice(0, 12).map((a, i) => {
+        const n = quedan(a);
+        return '<button type="button" class="ds-it" data-i="' + (st.arts.indexOf(a)) + '"' + (n ? '' : ' disabled') + '><span>' + esc(a.articulo) +
+          '<small>llevó ' + esc(a.unidades) + ' un.' + (n < a.unidades ? ' · quedan ' + n + ' para descontar' : '') + '</small></span><em>' +
+          (a.precio_unit != null ? pesos(a.precio_unit) + ' c/u' : 'sin precio') + '</em></button>';
+      }).join("");
+      if (!h && st.arts && st.arts.length && toks.length) h = '<div class="ds-nota">No está en este pedido con ese nombre.</div>';
+      if (!st.arts && o.circuito === "queruclor") h += '<button type="button" class="ds-alt" onclick="dsReintentar()">↻ Reintentar</button>';
+      /* Habituales: si no aparece (o no hay señal), se anota con el nombre escrito y el importe a mano. */
+      if (o.circuito === "habituales" && st.q.trim().length >= 3) h += '<button type="button" class="ds-alt" data-libre="1">Anotar «' + esc(st.q.trim()) + '» y poner el importe a mano</button>';
+      if (!h) h = '<div class="ds-nota">' + (o.circuito === "habituales" ? "Escribí el artículo (por ejemplo «lavandina»)." : "Este pedido no tiene artículos para descontar.") + '</div>';
+      return '<div class="ds-list">' + h + '</div>';
+    }
+
+    function pintar() {
+      const elegido = st.sel || st.libre;
+      const max = st.sel ? quedan(st.sel) : 999;
+      let h = '<div class="ds-h"><div><b>Descontar un artículo</b><small>' + esc(o.clienteNombre || "") + ' · ' + (o.circuito === "queruclor" ? "Queruclor" + (o.remito ? " · remito " + esc(o.remito) : "") : "Habituales") + '</small></div>' +
+        '<button type="button" class="ds-x" aria-label="Cerrar" onclick="dsCerrar()">✕</button></div>' +
+        (st.err ? '<div class="ds-err" role="alert">' + esc(st.err) + '</div>' : '');
+      if (!elegido) {
+        h += '<input class="ds-inp" id="dsQ" type="search" autocomplete="off" placeholder="¿Qué artículo? (ej: lavandina)" value="' + esc(st.q) + '" aria-label="Buscar el artículo">' + lista();
+      } else {
+        h += '<button type="button" class="ds-it sel" onclick="dsOtro()"><span>' + esc(st.sel ? st.sel.articulo : st.libre) + '<small>Tocá para elegir otro</small></span><em>' +
+          (conPrecio() ? pesos(st.sel.precio_unit) + ' c/u' : '') + '</em></button>' +
+          '<div class="ds-lbl">¿Cuántas unidades?</div>' +
+          '<div class="ds-cant"><button type="button" aria-label="Una menos" onclick="dsCant(-1)">−</button><output id="dsCantV">' + st.cant + '</output>' +
+          '<button type="button" aria-label="Una más" onclick="dsCant(1)"' + (st.cant >= max ? ' disabled' : '') + '>+</button>' +
+          (st.sel ? '<small>de ' + esc(max) + '</small>' : '') + '</div>' +
+          '<div class="ds-lbl">¿Por qué?</div>' +
+          '<div class="ds-mot">' + MOT.map(([k, t]) => '<button type="button" class="' + (st.motivo === k ? "sel" : "") + '" aria-pressed="' + (st.motivo === k) + '" onclick="dsMot(\'' + k + '\')">' + t + '</button>').join("") + '</div>' +
+          (st.motivo === "otro" ? '<input class="ds-inp" id="dsNota" maxlength="120" placeholder="Contá qué pasó" value="' + esc(st.nota) + '">' : '') +
+          (conPrecio() ? '' : '<div class="ds-lbl">¿Cuánto se descontó en total?</div><input class="ds-inp" id="dsImp" type="number" inputmode="decimal" min="0" step="0.01" placeholder="$ importe" value="' + esc(st.importe) + '">' +
+            '<div class="ds-nota">No tiene precio en la lista: poné lo que le descontaste. Laura lo revisa.</div>') +
+          '<button type="button" class="ds-ok" id="dsOk" onclick="dsListo()"' + (importe() > 0 ? '' : ' disabled') + '>' + (importe() > 0 ? 'Descontar ' + pesos(importe()) : 'Poné el importe') + '</button>' +
+          '<div class="ds-nota">Se cobra ese importe menos. Laura lo aprueba en la Caja' + (o.circuito === "queruclor" ? ' y sale la nota de crédito del remito.' : '.') + '</div>';
+      }
+      sh.innerHTML = h;
+      const q = sh.querySelector("#dsQ");
+      if (q) q.oninput = () => { st.q = q.value; const l = sh.querySelector(".ds-list"); if (l) { l.outerHTML = lista(); enganchar(); } };
+      const im = sh.querySelector("#dsImp"); if (im) im.oninput = () => { st.importe = im.value; const b = sh.querySelector("#dsOk"); const v = importe(); b.disabled = !(v > 0); b.textContent = v > 0 ? "Descontar " + pesos(v) : "Poné el importe"; };
+      const nt = sh.querySelector("#dsNota"); if (nt) nt.oninput = () => { st.nota = nt.value; };
+      enganchar();
+    }
+    function enganchar() {
+      sh.querySelectorAll("[data-i]").forEach(b => { b.onclick = () => { st.sel = st.arts[+b.dataset.i]; st.libre = null; st.cant = 1; st.err = ""; pintar(); }; });
+      sh.querySelectorAll("[data-libre]").forEach(b => { b.onclick = () => { st.libre = st.q.trim(); st.sel = null; st.cant = 1; st.err = ""; pintar(); const im = sh.querySelector("#dsImp"); if (im) im.focus(); }; });
+    }
+    window.dsCerrar = cerrar;
+    window.dsReintentar = cargar;
+    window.dsOtro = () => { st.sel = null; st.libre = null; pintar(); const q = sh.querySelector("#dsQ"); if (q) q.focus(); };
+    window.dsCant = d => { const max = st.sel ? quedan(st.sel) : 999; st.cant = Math.min(max, Math.max(1, st.cant + d)); pintar(); };
+    window.dsMot = m => { st.motivo = m; pintar(); };
+    window.dsListo = () => {
+      const v = importe();
+      if (!(v > 0)) { st.err = "Poné el importe que se descontó."; return pintar(); }
+      if (st.sel && st.cant > quedan(st.sel)) { st.err = "No se puede descontar más de lo que llevó."; return pintar(); }
+      if (st.motivo === "otro" && !st.nota.trim()) { st.err = "Contá qué pasó (una frase alcanza)."; return pintar(); }
+      const a = st.sel;
+      const d = { op: "rep|desc|" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), circuito: o.circuito,
+        pedido_id: o.pedidoId || "", ean: a && a.ean || "", codigo: a && a.codigo || "", articulo: a ? a.articulo : st.libre, cantidad: st.cant,
+        motivo: st.motivo, motivoTxt: motTxt(st.motivo).toLowerCase(), importe: v, precio_unit: a ? a.precio_unit : null,
+        manual: !conPrecio(), cliente_id: o.clienteId || "", cliente_nombre: o.clienteNombre || "", nota: st.nota.trim() };
+      cerrar();
+      if (o.onListo) o.onListo(d);
+    };
+    pintar();
+    if (o.pedidoId) cargar(); else { st.cargando = false; st.arts = []; pintar(); }
+  }
+  /* Lo que viaja a la base (el precio lo pone ella; el importe solo cuenta si se anotó a mano). */
+  function payload(d) {
+    return { op: d.op, circuito: d.circuito, pedido_id: d.pedido_id || null, ean: d.ean || null, codigo: d.codigo || null, articulo: d.articulo,
+      cantidad: d.cantidad, motivo: d.motivo, importe: d.importe, cliente_id: d.cliente_id || null, cliente_nombre: d.cliente_nombre || null, nota: d.nota || null };
+  }
+  const texto = d => "DESCUENTO: " + d.cantidad + " " + d.articulo + " (" + d.motivoTxt + ") −" + pesos(d.importe);
+  window.Descuento = { abrir, payload, texto };
+
+  /* ── Habituales: en el modal de siempre, debajo del cobro ───────── */
+  const app = () => (typeof S !== "undefined" && S ? S : null);
+  let descs = [], idxAbierto = -1;
+  const suma = () => dinero(descs.reduce((a, d) => a + d.importe, 0));
+  function bloque() {
+    let b = $("dsML"); if (b) return b;
+    const ref = $("dTg"); if (!ref) return null;
+    b = document.createElement("div"); b.id = "dsML"; ref.insertAdjacentElement("beforebegin", b);
+    return b;
+  }
+  function totalVisible() {
+    const s = app(), p = s && s.peds[s.mi]; if (!p) return;
+    const v = $("aFV"); if (v) v.textContent = "$ " + mn(Math.max(0, Number(p.importeTotal) - suma()));
+    const aF = $("aF"); if (aF && aF.classList.contains("sel")) s.a1 = Math.max(0, dinero(Number(p.importeTotal) - (s.a2 || 0) - suma()));
+  }
+  function pintarML() {
+    const b = bloque(); if (!b) return;
+    const s = app(), p = s && s.peds[s.mi];
+    const pg = $("pG");
+    const visible = !!(p && !p.entregado && pg && pg.style.display !== "none" && $("mlRes"));
+    b.classList.toggle("show", visible || !!(p && p.entregado && (p.descuentos || []).length));
+    if (p && p.entregado) {
+      b.innerHTML = (p.descuentos || []).map(d => '<div class="ds-row"><span>' + esc(texto(d)) + '</span></div>').join("");
+      return;
+    }
+    b.innerHTML = descs.map((d, i) => '<div class="ds-row"><span>Descontado: ' + esc(d.cantidad + " " + d.articulo + " · " + d.motivoTxt) +
+      ' <button type="button" class="ds-q" data-q="' + i + '">Sacar</button></span><b>− ' + pesos(d.importe) + '</b></div>').join("") +
+      '<button type="button" class="ds-abrirML" id="dsAbrirML">− Descontar un artículo (se rompió, vencido…)</button>';
+    b.querySelectorAll("[data-q]").forEach(x => { x.onclick = () => { descs.splice(+x.dataset.q, 1); pintarML(); totalVisible(); }; });
+    const ab = $("dsAbrirML");
+    if (ab) ab.onclick = () => {
+      const p2 = app() && app().peds[app().mi]; if (!p2) return;
+      abrir({ circuito: "habituales", pedidoId: p2.pedidoId || "", clienteId: String(p2.numeroCliente || "").replace(/[^\d]/g, ""), clienteNombre: p2.nombre, ya: descs,
+        onListo: d => { descs.push(d); pintarML(); totalVisible(); } });
+    };
+  }
+  function enganchar() {
+    if (typeof window.openModal === "function" && !window.openModal.__ds) {
+      const orig = window.openModal;
+      const f = function (i) {
+        const r = orig.apply(this, arguments);
+        if (i !== idxAbierto) descs = [];
+        idxAbierto = i;
+        pintarML(); totalVisible();
+        return r;
+      };
+      Object.keys(orig).forEach(k => { f[k] = orig[k]; });
+      f.__ds = true; window.openModal = f;
+    }
+    if (typeof window.confirmDel === "function" && !window.confirmDel.__ds) {
+      const orig = window.confirmDel;
+      const f = function () {
+        const s = app(), p = s && s.mi >= 0 ? s.peds[s.mi] : null;
+        if (!p || p.entregado || !descs.length) return orig.apply(this, arguments);
+        const nt = $("mNt"), antes = nt ? nt.value : "";
+        const lista = descs.slice();
+        if (nt) nt.value = [antes.trim(), lista.map(texto).join(" · ")].filter(Boolean).join(" · ");
+        const r = orig.apply(this, arguments);
+        const fin = () => {
+          if (!p.entregado) { if (nt) nt.value = antes; return; }       // no se confirmó (faltaba algo): queda como estaba
+          p.descuentos = lista; descs = []; idxAbierto = -1;
+          try { if (typeof cL === "function") cL(); } catch (e) {}
+          const Q = window.QRReparto;
+          lista.forEach(d => {
+            const op = { id: d.op, tipo: "desc", ent: "ml|" + (p.numeroCliente || ""), cliente: p.nombre || "",
+              payload: Object.assign(payload(d), { quien: (s && s.rep) || "", turno: (s && s.turno) || "" }) };
+            if (Q && Q.ejecutarOp) Q.ejecutarOp(op, 8000).then(x => { if (x && x.ok === false && window.toast) toast("Descuento de " + d.articulo + ": " + (x.motivo || "no se aceptó"), 6000); });
+          });
+        };
+        if (r && typeof r.then === "function") r.then(fin, fin); else fin();
+        return r;
+      };
+      Object.keys(orig).forEach(k => { f[k] = orig[k]; });
+      f.__ds = true; window.confirmDel = f;
+    }
+    const aF = $("aF"); if (aF && !aF.dataset.ds) { aF.dataset.ds = "1"; aF.addEventListener("click", () => setTimeout(totalVisible, 0)); }
+    const a2 = $("a2I"); if (a2 && !a2.dataset.ds) { a2.dataset.ds = "1"; a2.addEventListener("input", () => setTimeout(totalVisible, 0)); }
+    const m = $("mdl"); if (m && !m.dataset.ds) { m.dataset.ds = "1"; m.addEventListener("click", () => setTimeout(pintarML, 0)); }
+  }
+  setTimeout(enganchar, 900);
+  setInterval(enganchar, 2500);
+})();
 </script>
 </body></html>
